@@ -88,6 +88,11 @@
 #define SYSTEM_TTBR0_EL3		0xF100
 #define SYSTEM_TTBR1_EL1		0xC101
 
+#define SYSTEM_SCR_EL3			0xF088
+#define SYSTEM_CPTR_EL3			0xF090
+#define SYSTEM_MAIR_EL3			0xF510
+#define SYSTEM_VBAR_EL3			0xF600
+
 /* ARMv8 address translation */
 #define SYSTEM_PAR_EL1			0xC3A0
 #define SYSTEM_ATS12E0R			0x63C6
@@ -131,10 +136,10 @@
 #define ARMV8_ISB				0xd5033fdf
 #define ARMV8_ISB_SY_T1				0xf3bf8f6f
 
-#define ARMV8_MRS(system, rt)	(0xd5300000 | ((system) << 5) | (rt))
+#define ARMV8_MRS(system, rt)	(0xd5200000 | ((system) << 5) | (rt))
 /* ARM V8 Move to system register. */
 #define ARMV8_MSR_GP(system, rt) \
-	(0xd5100000 | ((system) << 5) | (rt))
+	(0xd5000000 | ((system) << 5) | (rt))
 /* ARM V8 Move immediate to process state field. */
 #define ARMV8_MSR_IM(op1, crm, op2) \
 	(0xd500401f | ((op1) << 16)  | ((crm) << 8) | ((op2) << 5))

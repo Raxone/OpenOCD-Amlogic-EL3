@@ -81,6 +81,7 @@
 #include <helper/time_support.h>
 #include <helper/list.h>
 #include <helper/jim-nvp.h>
+#include <inttypes.h>
 
 /* ARM ADI Specification requires at least 10 bits used for TAR autoincrement  */
 
@@ -104,7 +105,7 @@ static int mem_ap_setup_csw(struct adiv5_ap *ap, uint32_t csw)
 	csw |= ap->csw_default;
 
 	if (csw != ap->csw_value) {
-		/* LOG_DEBUG("DAP: Set CSW %x",csw); */
+		LOG_DEBUG("DAP: Set CSW %08" PRIx32, csw);
 		int retval = dap_queue_ap_write(ap, MEM_AP_REG_CSW(ap->dap), csw);
 		if (retval != ERROR_OK) {
 			ap->csw_value = 0;
@@ -118,20 +119,31 @@ static int mem_ap_setup_csw(struct adiv5_ap *ap, uint32_t csw)
 static int mem_ap_setup_tar(struct adiv5_ap *ap, target_addr_t tar)
 {
 	if (!ap->tar_valid || tar != ap->tar_value) {
-		/* LOG_DEBUG("DAP: Set TAR %x",tar); */
-		int retval = dap_queue_ap_write(ap, MEM_AP_REG_TAR(ap->dap), (uint32_t)(tar & 0xffffffffUL));
+		LOG_DEBUG("DAP: Set TAR %016" PRIx64, (uint64_t)tar);
+
+		int retval = dap_queue_ap_write(
+			ap,
+			MEM_AP_REG_TAR(ap->dap),
+			(uint32_t)(tar & 0xffffffffUL));
+
 		if (retval == ERROR_OK && is_64bit_ap(ap)) {
-			/* See if bits 63:32 of tar is different from last setting */
+			/* See if bits 63:32 of tar are different from last setting */
 			if (!ap->tar_valid || (ap->tar_value >> 32) != (tar >> 32))
-				retval = dap_queue_ap_write(ap, MEM_AP_REG_TAR64(ap->dap), (uint32_t)(tar >> 32));
+				retval = dap_queue_ap_write(
+					ap,
+					MEM_AP_REG_TAR64(ap->dap),
+					(uint32_t)(tar >> 32));
 		}
+
 		if (retval != ERROR_OK) {
 			ap->tar_valid = false;
 			return retval;
 		}
+
 		ap->tar_value = tar;
 		ap->tar_valid = true;
 	}
+
 	return ERROR_OK;
 }
 

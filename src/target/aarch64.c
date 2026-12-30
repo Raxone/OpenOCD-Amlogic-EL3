@@ -2575,11 +2575,61 @@ static int aarch64_read_phys_memory(struct target *target,
 	return retval;
 }
 
+static bool aarch64_is_coresight_address(target_addr_t address)
+{
+	return (address >= 0x80400000ULL && address < 0x80800000ULL) ||
+	       (address >= 0xc0c00000ULL && address < 0xc2000000ULL);
+}
+
+static int aarch64_read_coresight_memory(
+	struct target *target,
+	target_addr_t address,
+	uint32_t size,
+	uint32_t count,
+	uint8_t *buffer)
+{
+	struct armv8_common *armv8 = target_to_armv8(target);
+
+	if (size != 4)
+		return ERROR_NOT_IMPLEMENTED;
+
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t value;
+		target_addr_t addr = address + ((target_addr_t)i * size);
+
+		int retval = mem_ap_read_atomic_u32(
+			armv8->debug_ap,
+			addr,
+			&value);
+
+		if (retval != ERROR_OK)
+			return retval;
+
+		buffer[i * 4 + 0] = value & 0xff;
+		buffer[i * 4 + 1] = (value >> 8) & 0xff;
+		buffer[i * 4 + 2] = (value >> 16) & 0xff;
+		buffer[i * 4 + 3] = (value >> 24) & 0xff;
+	}
+
+	return ERROR_OK;
+}
+
 static int aarch64_read_memory(struct target *target, target_addr_t address,
 	uint32_t size, uint32_t count, uint8_t *buffer)
 {
 	bool mmu_enabled = false;
 	int retval;
+
+	/*
+	 * CoreSight debug aperture.
+	 *
+	 * These addresses are not normal CPU memory. Access them
+	 * directly through the AArch64 debug MEM-AP.
+	 */
+	if (aarch64_is_coresight_address(address)) {
+		return aarch64_read_coresight_memory(
+			target, address, size, count, buffer);
+	}
 
 	/* determine if MMU was enabled on target stop */
 	retval = aarch64_mmu(target, &mmu_enabled);
@@ -2592,6 +2642,7 @@ static int aarch64_read_memory(struct target *target, target_addr_t address,
 		if (retval != ERROR_OK)
 			return retval;
 	}
+
 	return aarch64_read_cpu_memory(target, address, size, count, buffer);
 }
 
@@ -3126,6 +3177,182 @@ COMMAND_HANDLER(aarch64_mask_interrupts_command)
 	return ERROR_OK;
 }
 
+/* convert bitlen bits of v to string b
+   assuming b is at least bitlen+1 size */
+static void tobin(char *b, uint32_t v, uint8_t bitlen)
+{
+	size_t j = 0;
+	for (int i = bitlen - 1; i >= 0; i--) {
+		if (v & (1 << i))
+			b[j] = '1';
+		else
+			b[j] = '0';
+		j++;
+	}
+	b[j] = 0;
+}
+
+static inline uint32_t get_aarch64_system_register_encoding(uint8_t op0,
+		uint8_t op1,
+		uint8_t crn,
+		uint8_t crm,
+		uint8_t op2)
+{
+	return (op0 << 14) |
+		(op1 << 11) |
+		(crn << 7) |
+		(crm << 3) |
+		op2;
+}
+
+static int get_aarch64_system_register_encoding_from_command_arguments(struct command_invocation *cmd,
+		uint32_t *encoding)
+{
+	uint8_t op0;
+	uint8_t op1;
+	uint8_t crn;
+	uint8_t crm;
+	uint8_t op2;
+
+	COMMAND_PARSE_NUMBER(u8, CMD_ARGV[0], op0);
+	COMMAND_PARSE_NUMBER(u8, CMD_ARGV[1], op1);
+	COMMAND_PARSE_NUMBER(u8, CMD_ARGV[2], crn);
+	COMMAND_PARSE_NUMBER(u8, CMD_ARGV[3], crm);
+	COMMAND_PARSE_NUMBER(u8, CMD_ARGV[4], op2);
+
+	if (op0 > 3) {
+		command_print(cmd, "op0 should be <= 3");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+	if (op1 > 7) {
+		command_print(cmd, "op1 should be <= 7");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+	if (crn > 15) {
+		command_print(cmd, "CRn should be <= 15");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+	if (crm > 15) {
+		command_print(cmd, "CRm should be <= 15");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+	if (op2 > 7) {
+		command_print(cmd, "op2 should be <= 7");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+
+	*encoding = get_aarch64_system_register_encoding(op0,
+			op1, crn, crm, op2);
+
+	return ERROR_OK;
+}
+
+COMMAND_HANDLER(aarch64_handle_msr_command)
+{
+	struct target *target = get_current_target(CMD_CTX);
+	struct arm *arm = target_to_arm(target);
+	struct arm_dpm *dpm = arm->dpm;
+	uint64_t value;
+	uint32_t encoding;
+	int retval;
+
+	if (target->state != TARGET_HALTED) {
+		LOG_WARNING("target not halted");
+		return ERROR_TARGET_NOT_HALTED;
+	}
+
+	switch (CMD_ARGC) {
+	case 6:
+		COMMAND_PARSE_NUMBER(u64, CMD_ARGV[5], value);
+		retval = get_aarch64_system_register_encoding_from_command_arguments(cmd,
+				&encoding);
+		if (retval != ERROR_OK)
+			return ERROR_COMMAND_SYNTAX_ERROR;
+		break;
+
+	default:
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+
+	retval = dpm->prepare(dpm);
+
+	if (retval != ERROR_OK)
+		return retval;
+
+	/* rt is implictly 0 below in order to get this from arguments,
+	 * dpm should be modified as well */
+	retval = dpm->instr_write_data_r0_64(dpm,
+			ARMV8_MSR_GP(encoding, 0),
+			value);
+
+	/* (void) */ dpm->finish(dpm);
+	return retval;
+}
+
+COMMAND_HANDLER(aarch64_handle_mrs_command)
+{
+	struct target *target = get_current_target(CMD_CTX);
+	struct arm *arm = target_to_arm(target);
+	struct arm_dpm *dpm = arm->dpm;
+	uint32_t encoding;
+	int retval;
+
+	if (target->state != TARGET_HALTED) {
+		LOG_WARNING("target not halted");
+		return ERROR_TARGET_NOT_HALTED;
+	}
+
+	switch (CMD_ARGC) {
+	case 5:
+		retval = get_aarch64_system_register_encoding_from_command_arguments(cmd,
+				&encoding);
+		if (retval != ERROR_OK)
+			return ERROR_COMMAND_SYNTAX_ERROR;
+
+		break;
+
+	default:
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+
+	retval = dpm->prepare(dpm);
+
+	if (retval != ERROR_OK)
+		return retval;
+
+	uint64_t value;
+
+	/* rt is implictly 0 below in order to get this from arguments,
+	 * dpm should be modified as well */
+	retval = dpm->instr_read_data_r0_64(dpm,
+			ARMV8_MRS(encoding, 0),
+			&value);
+	if (retval == ERROR_OK) {
+		char op0v[3];
+		char op1v[4];
+		char crnv[5];
+		char crmv[5];
+		char op2v[4];
+
+		tobin(op0v, (encoding >> 14) & 0x3, 2);
+		tobin(op1v, (encoding >> 11) & 0x7, 3);
+		tobin(crnv, (encoding >> 7) & 0xF, 4);
+		tobin(crmv, (encoding >> 3) & 0xF, 4);
+		tobin(op2v, (encoding & 0x7), 3);
+
+		command_print(cmd, "S%s_%s_%s_%s_%s: 0x%016" PRIx64,
+				op0v,
+				op1v,
+				crnv,
+				crmv,
+				op2v,
+				value);
+	}
+
+	/* (void) */ dpm->finish(dpm);
+	return retval;
+}
+
 COMMAND_HANDLER(aarch64_mcrmrc_command)
 {
 	bool is_mcr = false;
@@ -3229,7 +3456,265 @@ COMMAND_HANDLER(aarch64_mcrmrc_command)
 	return ERROR_OK;
 }
 
+static int aarch64_handle_dbgread_command(struct command_invocation *cmd)
+{
+	struct target *target = get_current_target(cmd->ctx);
+	struct armv8_common *armv8 = target_to_armv8(target);
+
+	target_addr_t address;
+	uint32_t length;
+
+	if (CMD_ARGC != 2)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+
+	COMMAND_PARSE_ADDRESS(CMD_ARGV[0], address);
+	COMMAND_PARSE_NUMBER(u32, CMD_ARGV[1], length);
+
+	if (length == 0)
+		return ERROR_COMMAND_ARGUMENT_INVALID;
+
+	if (length & 3) {
+		command_print(cmd, "length must be a multiple of 4");
+		return ERROR_COMMAND_ARGUMENT_INVALID;
+	}
+
+	for (uint32_t offset = 0; offset < length; offset += 4) {
+		uint32_t value;
+		target_addr_t addr = address + offset;
+
+		int retval = mem_ap_read_atomic_u32(
+			armv8->debug_ap,
+			addr,
+			&value);
+
+		if (retval != ERROR_OK) {
+			command_print(cmd,
+				"read failed at 0x%" PRIx64,
+				(uint64_t)addr);
+			return retval;
+		}
+
+		command_print(cmd,
+			"0x%016" PRIx64 ": 0x%08" PRIx32,
+			(uint64_t)addr, value);
+	}
+
+	return ERROR_OK;
+}
+
+static int aarch64_handle_el3_switch_command(struct command_invocation *cmd)
+{
+	struct target *target = get_current_target(cmd->ctx);
+	struct aarch64_common *aarch64 = target_to_aarch64(target);
+	struct armv8_common *armv8 = &aarch64->armv8_common;
+	struct reg *pc_reg;
+	uint8_t pc_buf[8];
+	int retval;
+
+	if (cmd->argc != 0)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+
+	/*
+	 * Halt only the currently selected target.
+	 */
+	retval = target_halt(target);
+	if (retval != ERROR_OK)
+		return retval;
+
+	/*
+	 * Temporary SMC #0.
+	 *
+	 * 0xd4000003 = SMC #0
+	 */
+	retval = target_write_u32(target, 0x5000000, 0xd4000003);
+	if (retval != ERROR_OK)
+		return retval;
+
+	/*
+	 * Set PC to the temporary SMC instruction.
+	 */
+	pc_reg = register_get_by_name(target->reg_cache, "pc", true);
+	if (!pc_reg) {
+		LOG_ERROR("Could not find PC register");
+		return ERROR_FAIL;
+	}
+
+	buf_set_u64(pc_buf, 0, 64, 0x5000000);
+
+	retval = pc_reg->type->set(pc_reg, pc_buf);
+	if (retval != ERROR_OK) {
+		LOG_ERROR("Could not set PC");
+		return retval;
+	}
+
+	/*
+	 * Execute exactly one instruction.
+	 */
+	retval = target_step(target, true, 0, false);
+	if (retval != ERROR_OK)
+		return retval;
+
+	/*
+	 * EL2 -> EL3 changes the active register context.
+	 * Invalidate both AArch64 register-cache banks so
+	 * GDB reads the new context.
+	 */
+	register_cache_invalidate(armv8->arm.core_cache);
+	register_cache_invalidate(armv8->arm.core_cache->next);
+
+	return ERROR_OK;
+}
+
+static int aarch64_handle_el3_exit_command(struct command_invocation *cmd)
+{
+	struct target *target = get_current_target(cmd->ctx);
+	struct reg *pc_reg;
+	uint8_t pc_buf[8];
+	int retval;
+
+	if (cmd->argc != 0)
+		return ERROR_COMMAND_SYNTAX_ERROR;
+
+	/*
+	 * Work only on the currently selected CPU.
+	 */
+	retval = target_halt(target);
+	if (retval != ERROR_OK)
+		return retval;
+
+	/*
+	 * BL31 EL3 return path.
+	 */
+	pc_reg = register_get_by_name(target->reg_cache, "pc", true);
+	if (!pc_reg) {
+		LOG_ERROR("Could not find PC register");
+		return ERROR_FAIL;
+	}
+
+	buf_set_u64(pc_buf, 0, 64, 0x051254e4);
+
+	retval = pc_reg->type->set(pc_reg, pc_buf);
+	if (retval != ERROR_OK) {
+		LOG_ERROR("Could not set PC");
+		return retval;
+	}
+
+	/*
+	 * Execute one instruction.
+	 */
+	retval = target_step(target, true, 0, false);
+	if (retval != ERROR_OK)
+		return retval;
+
+	/*
+	 * Leave this CPU halted.
+	 */
+	return target_halt(target);
+}
+
+static int aarch64_handle_mmu_command(struct command_invocation *cmd)
+{
+	struct target *target = get_current_target(CMD_CTX);
+	struct aarch64_common *aarch64 = target_to_aarch64(target);
+	struct armv8_common *armv8 = &aarch64->armv8_common;
+	uint64_t sctlr;
+	uint64_t new_sctlr;
+	uint32_t instr;
+	int retval;
+
+	/*
+	 * system_control_reg_curr is the SCTLR value currently
+	 * maintained by OpenOCD for the stopped target.
+	 */
+	sctlr = aarch64->system_control_reg_curr;
+
+	if (cmd->argc == 0 || !strcmp(cmd->argv[0], "status")) {
+		command_print(cmd,
+			"core_mode = 0x%x",
+			armv8->arm.core_mode);
+
+		command_print(cmd,
+			"SCTLR = 0x%016" PRIx64,
+			sctlr);
+
+		command_print(cmd,
+			"MMU=%s D-Cache=%s I-Cache=%s",
+			(sctlr & 0x1) ? "ON" : "OFF",
+			(sctlr & 0x4) ? "ON" : "OFF",
+			(sctlr & 0x1000) ? "ON" : "OFF");
+
+		return ERROR_OK;
+	}
+
+	if (strcmp(cmd->argv[0], "off")) {
+		command_print(cmd, "usage: mmu [status|off]");
+		return ERROR_COMMAND_SYNTAX_ERROR;
+	}
+
+	/*
+	 * Disable D-cache and MMU.
+	 *
+	 * SCTLR:
+	 * bit 0  = M
+	 * bit 2  = C
+	 * bit 12 = I
+	 *
+	 * Leave I-cache unchanged.
+	 */
+	new_sctlr = sctlr;
+	new_sctlr &= ~(uint64_t)(1U << 2); /* C = 0 */
+	new_sctlr &= ~(uint64_t)(1U << 0); /* M = 0 */
+
+	switch (armv8->arm.core_mode) {
+	case ARMV8_64_EL1T:
+	case ARMV8_64_EL1H:
+		instr = ARMV8_MSR_GP(SYSTEM_SCTLR_EL1, 0);
+		break;
+
+	case ARMV8_64_EL2T:
+	case ARMV8_64_EL2H:
+		instr = ARMV8_MSR_GP(SYSTEM_SCTLR_EL2, 0);
+		break;
+
+	case ARMV8_64_EL3H:
+	case ARMV8_64_EL3T:
+		instr = ARMV8_MSR_GP(SYSTEM_SCTLR_EL3, 0);
+		break;
+
+	default:
+		command_print(cmd,
+			"Unsupported CPU mode: 0x%x",
+			armv8->arm.core_mode);
+		return ERROR_FAIL;
+	}
+
+	retval = armv8->dpm.instr_write_data_r0_64(
+		&armv8->dpm,
+		instr,
+		new_sctlr);
+
+	if (retval != ERROR_OK)
+		return retval;
+
+	aarch64->system_control_reg_curr = new_sctlr;
+
+	command_print(cmd,
+		"SCTLR: 0x%016" PRIx64 " -> 0x%016" PRIx64,
+		sctlr, new_sctlr);
+
+	command_print(cmd,
+		"MMU=OFF D-Cache=OFF");
+
+	return ERROR_OK;
+}
 static const struct command_registration aarch64_exec_command_handlers[] = {
+	{
+		.name = "dbgread",
+		.handler = aarch64_handle_dbgread_command,
+		.mode = COMMAND_EXEC,
+		.help = "Read memory directly through the debug MEM-AP",
+		.usage = "address length",
+	},
 	{
 		.name = "cache_info",
 		.handler = aarch64_handle_cache_info_command,
@@ -3242,6 +3727,27 @@ static const struct command_registration aarch64_exec_command_handlers[] = {
 		.handler = aarch64_handle_dbginit_command,
 		.mode = COMMAND_EXEC,
 		.help = "Initialize core debug",
+		.usage = "",
+	},
+	{
+		.name = "mmu",
+		.handler = aarch64_handle_mmu_command,
+		.mode = COMMAND_EXEC,
+		.help = "control current EL MMU",
+		.usage = "[status|off]",
+	},
+	{
+                .name = "el3_switch",
+                .handler = aarch64_handle_el3_switch_command,
+                .mode = COMMAND_EXEC,
+                .help = "Switch current AArch64 core from EL2 to EL3",
+                .usage = "",
+        },
+        {
+		.name = "el3_exit",
+		.handler = aarch64_handle_el3_exit_command,
+		.mode = COMMAND_EXEC,
+		.help = "Exit EL3 using the BL31 return path",
 		.usage = "",
 	},
 	{
@@ -3264,6 +3770,20 @@ static const struct command_registration aarch64_exec_command_handlers[] = {
 		.handler = aarch64_mcrmrc_command,
 		.help = "read coprocessor register",
 		.usage = "cpnum op1 CRn CRm op2",
+	},
+	{
+		.name = "msr",
+		.handler = aarch64_handle_msr_command,
+		.mode = COMMAND_EXEC,
+		.help = "write to system register",
+		.usage = "op0 op1 CRn CRm op2 value",
+	},
+	{
+		.name = "mrs",
+		.handler = aarch64_handle_mrs_command,
+		.mode = COMMAND_EXEC,
+		.help = "read from system register",
+		.usage = "op0 op1 CRn CRm op2",
 	},
 	{
 		.chain = smp_command_handlers,

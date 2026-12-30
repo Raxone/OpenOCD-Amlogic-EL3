@@ -401,6 +401,76 @@ static int armv8_read_reg(struct armv8_common *armv8, int regnum, uint64_t *regv
 		retval = dpm->instr_read_data_r0_64(dpm,
 				ARMV8_MRS(SYSTEM_SPSR_EL3, 0), &value_64);
 		break;
+	case ARMV8_TTBR0_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("TTBR0_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_TTBR0_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_TCR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("TCR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_TCR_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_SCTLR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("SCTLR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_SCTLR_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_FAR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("FAR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_FAR_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_MAIR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("MAIR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_MAIR_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_VBAR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("VBAR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_VBAR_EL3, 0), &value_64);
+		break;
+
+	case ARMV8_SCR_EL3:
+		if (curel < SYSTEM_CUREL_EL3) {
+			LOG_DEBUG("SCR_EL3 not accessible in EL%u", curel);
+			retval = ERROR_FAIL;
+			break;
+		}
+		retval = dpm->instr_read_data_r0_64(dpm,
+				ARMV8_MRS(SYSTEM_SCR_EL3, 0), &value_64);
+		break;
+
 	case ARMV8_PAUTH_CMASK:
 	case ARMV8_PAUTH_DMASK:
 		retval = armv8_get_pauth_mask(armv8, &value_64);
@@ -1639,6 +1709,28 @@ static const struct {
 														NULL},
 	{ ARMV8_SPSR_EL3, "SPSR_EL3", 64, ARMV8_64_EL3H, REG_TYPE_UINT64, "banked", "net.sourceforge.openocd.banked",
 														NULL},
+
+	{ ARMV8_TTBR0_EL3, "TTBR0_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_TCR_EL3, "TCR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_SCTLR_EL3, "SCTLR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_FAR_EL3, "FAR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_MAIR_EL3, "MAIR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_VBAR_EL3, "VBAR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_CODE_PTR, "banked",
+		"net.sourceforge.openocd.banked", NULL},
+	{ ARMV8_SCR_EL3, "SCR_EL3", 64, ARMV8_64_EL3H,
+		REG_TYPE_UINT64, "banked",
+		"net.sourceforge.openocd.banked", NULL},
 	{ ARMV8_PAUTH_DMASK, "pauth_dmask", 64, ARM_MODE_ANY, REG_TYPE_UINT64, NULL, "org.gnu.gdb.aarch64.pauth", NULL},
 	{ ARMV8_PAUTH_CMASK, "pauth_cmask", 64, ARM_MODE_ANY, REG_TYPE_UINT64, NULL, "org.gnu.gdb.aarch64.pauth", NULL},
 };

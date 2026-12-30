@@ -98,9 +98,20 @@ enum {
 	ARMV8_ESR_EL3 = 75,
 	ARMV8_SPSR_EL3 = 76,
 
-	/* Pseudo registers defined by GDB to remove the pauth signature. */
-	ARMV8_PAUTH_DMASK = 77,
-	ARMV8_PAUTH_CMASK = 78,
+	ARMV8_TTBR0_EL3 = 77,
+	ARMV8_TCR_EL3 = 78,
+	ARMV8_SCTLR_EL3 = 79,
+	ARMV8_FAR_EL3 = 80,
+	ARMV8_MAIR_EL3 = 81,
+	ARMV8_VBAR_EL3 = 82,
+	ARMV8_SCR_EL3 = 83,
+	//ARMV8_CPTR_EL3 = 84,
+/* Pseudo registers defined by GDB to remove the pauth signature. */
+	//ARMV8_PAUTH_DMASK = 85,
+	//ARMV8_PAUTH_CMASK = 86,
+	ARMV8_PAUTH_DMASK = 84,
+        ARMV8_PAUTH_CMASK = 85,
+
 
 	ARMV8_LAST_REG,
 };
